@@ -46,6 +46,7 @@ import { formatLatLon, parseLatLon } from "../../lib/coordinates";
 import { parseGridReference } from "../../lib/grid-reference";
 import { type H3CellMatch, parseH3Cell } from "../../lib/h3-search";
 import { type OlcCellMatch, parseOlcCell } from "../../lib/olc-search";
+import { type DigipinCellMatch, parseDigipinCell } from "../../lib/digipin-search";
 import {
   activeSearchEpsgCode,
   looksLikeProjectedCoordinate,
@@ -109,6 +110,7 @@ type SearchRow =
   | { kind: "coordinate"; match: GeocodeMatch }
   | { kind: "h3"; match: GeocodeMatch; cell: H3CellMatch }
   | { kind: "olc"; match: GeocodeMatch; cell: OlcCellMatch }
+  | { kind: "digipin"; match: GeocodeMatch; cell: DigipinCellMatch }
   | { kind: "feature"; match: FeatureSearchMatch };
 
 /**
@@ -440,6 +442,26 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       return;
     }
+    const digipin = parseDigipinCell(trimmed);
+    if (digipin) {
+      abortRef.current?.abort();
+      setPlaceRows([
+        {
+          kind: "digipin",
+          cell: digipin,
+          match: {
+            lat: digipin.lat,
+            lon: digipin.lon,
+            displayName: digipin.displayCode,
+            bbox: digipin.bbox,
+            score: null,
+          },
+        },
+      ]);
+      setStatus("idle");
+      setOpen(true);
+      return;
+    }
     // Grid-reference short-circuit: MGRS/USNG (`18SUJ2337106519`,
     // `18S UJ 23371 06519`) or UTM (`18N 323394 4307395`) resolves locally to
     // the referenced point, like a lat/lon below. Checked first because a UTM
@@ -677,7 +699,7 @@ export function LayerPanelPlaceSearch({
             Math.max(...longitudes),
             Math.max(...latitudes),
           ]);
-        } else if (row.kind === "olc") {
+        } else if (row.kind === "olc" || row.kind === "digipin") {
           searchDisposeRef.current = engine.showSearchResult({
             type: "Polygon",
             coordinates: [row.cell.boundary],
@@ -759,7 +781,7 @@ export function LayerPanelPlaceSearch({
         <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : row.kind === "h3" ? (
         <Hexagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      ) : row.kind === "olc" ? (
+      ) : row.kind === "olc" || row.kind === "digipin" ? (
         <Grid2x2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : row.kind === "coordinate" ? (
         <LocateFixed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -786,11 +808,15 @@ export function LayerPanelPlaceSearch({
               ? t("layers.searchPlacesGoToOlcCell", {
                   code: row.cell.code,
                 })
-              : row.kind === "coordinate"
-                ? t("layers.searchPlacesGoToCoordinate", {
-                    coordinate: row.match.displayName,
+              : row.kind === "digipin"
+                ? t("layers.searchPlacesGoToDigipinCell", {
+                    code: row.cell.displayCode,
                   })
-                : row.match.displayName}
+                : row.kind === "coordinate"
+                  ? t("layers.searchPlacesGoToCoordinate", {
+                      coordinate: row.match.displayName,
+                    })
+                  : row.match.displayName}
         </span>
       )}
     </button>

@@ -12500,6 +12500,7 @@
     "searchPlacesGoToCoordinate": "Go to {{coordinate}}",
     "searchPlacesGoToH3Cell": "Go to H3 cell {{cell}} (res {{resolution}})",
     "searchPlacesGoToOlcCell": "Go to Plus Code {{code}}",
+    "searchPlacesGoToDigipinCell": "Go to DIGIPIN {{code}}",
     "searchPlacesGroup": "Places",
     "searchFeaturesPartial": "(partial)",
     "searchStructuredToggle": "Structured locator fields",

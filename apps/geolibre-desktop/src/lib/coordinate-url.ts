@@ -1,4 +1,5 @@
 import { parseOlcCell } from "./olc-search";
+import { parseDigipinCell } from "./digipin-search";
 
 /** A geographic location supplied by a web link or Android geo URI. */
 export interface CoordinateTarget {
@@ -91,6 +92,15 @@ export function coordinateTargetFromSearch(search: string): CoordinateTarget | n
         ? [refLon, refLat]
         : null;
     const cell = parseOlcCell(candidate, referenceCenter);
+    if (!cell) return null;
+    const zoom = resolveZoomParam(params.get("zoom"), zoomFromBbox(cell.bbox));
+    if (zoom === null) return null;
+    return { center: [cell.lon, cell.lat], zoom };
+  }
+  if (params.has("digipin")) {
+    const raw = params.get("digipin") ?? "";
+    if (!raw.trim()) return null;
+    const cell = parseDigipinCell(raw, { allowShortUnprefixed: true });
     if (!cell) return null;
     const zoom = resolveZoomParam(params.get("zoom"), zoomFromBbox(cell.bbox));
     if (zoom === null) return null;

@@ -9,6 +9,7 @@ const HOST_PARAMETERS = new Set([
   "lon",
   "zoom",
   "olc",
+  "digipin",
   "crs",
   "url",
   "project",
@@ -127,7 +128,7 @@ export function setMapViewUrl(view: MapViewState): void {
       lon: rounded(((((lon + 180) % 360) + 360) % 360) - 180, 6),
       zoom: rounded(view.zoom, 2),
     }),
-    ["lat", "lon", "zoom", "olc", ...compact],
+    ["lat", "lon", "zoom", "olc", "digipin", ...compact],
   );
 }
 
