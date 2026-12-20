@@ -156,6 +156,7 @@ export function useCommandBridge(
     rafId = requestAnimationFrame(attachClick);
 
     return () => {
+      void handlers.focusLocation?.({ clear: true });
       window.removeEventListener("message", handleMessage);
       unsubscribe();
       if (rafId !== null) cancelAnimationFrame(rafId);

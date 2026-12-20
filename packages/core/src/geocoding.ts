@@ -1,3 +1,4 @@
+import { isLocalUrl, localOnlyEnabled } from "./local-only";
 import type { Feature, Point } from "geojson";
 import { getRuntimeEnvironment } from "./runtime-env";
 
@@ -71,14 +72,19 @@ export type GeocodingProviderId =
   | "arcgis"
   | "mapbox"
   | "google"
-  | "cartociudad";
+  | "cartociudad"
+  | "none"
+  | "corestack";
 
 /** The provider used when none is configured. */
 export const DEFAULT_GEOCODING_PROVIDER_ID: GeocodingProviderId = "nominatim";
 
 export interface GeocoderConfig {
+  localOnly?: boolean;
   /** Which backend to dispatch through. */
   providerId: GeocodingProviderId;
+  /** Optional base URL (e.g. for `"corestack"` resolving to `/api/v2/search/`). */
+  baseUrl?: string;
   /** Forward (address -> point) endpoint. */
   forwardEndpoint: string;
   /** Reverse (point -> address) endpoint. */
@@ -93,12 +99,25 @@ export interface GeocoderConfig {
 export interface ForwardRequestOptions {
   email?: string;
   limit?: number;
+  biasLat?: number;
+  biasLon?: number;
+  zoom?: number;
+  viewBbox?: [number, number, number, number];
+  searchScope?: "auto" | "view" | "nearby" | "india";
+  softScope?: boolean;
 }
 
 /** Per-request options passed to a provider's reverse URL builder. */
 export interface ReverseRequestOptions {
   email?: string;
   zoom?: number;
+}
+
+/** Optional spatial/entity metadata returned by gazetteer providers like CoRE Stack. */
+export interface GeocodeLocationCodes {
+  olc?: string;
+  digipin?: string;
+  [key: string]: unknown;
 }
 
 /**
@@ -113,7 +132,22 @@ export interface GeocodeMatch {
   lon: number;
   displayName: string;
   score: number | null;
+  bbox?: [number, number, number, number];
+  entityType?: string;
+  entityId?: string;
+  locationCodes?: GeocodeLocationCodes;
+  olc?: string;
+  digipin?: string;
+  coreStackCode?: string;
+  hierarchy?: unknown;
+  matchMeta?: Record<string, unknown>;
+  inView?: boolean;
+  parseTrace?: unknown;
+  polygon?: import("geojson").Polygon;
 }
+
+/** Alias of {@link GeocodeMatch} for gazetteer/search callers. */
+export type GeocodeResult = GeocodeMatch;
 
 /**
  * A geocoding backend. Builds provider-specific request URLs and normalizes the
@@ -244,13 +278,13 @@ export function buildForwardGeocodeUrl(
   query: string,
   options: { email?: string; limit?: number } = {},
 ): string {
-  const url = new URL(endpoint);
-  url.searchParams.set("q", query);
-  url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("addressdetails", "1");
-  url.searchParams.set("limit", String(options.limit ?? 1));
-  if (options.email) url.searchParams.set("email", options.email);
-  return url.toString();
+  return buildRelativeOrAbsoluteUrl(endpoint, (url) => {
+    url.searchParams.set("q", query);
+    url.searchParams.set("format", "jsonv2");
+    url.searchParams.set("addressdetails", "1");
+    url.searchParams.set("limit", String(options.limit ?? 1));
+    if (options.email) url.searchParams.set("email", options.email);
+  });
 }
 
 /** Build a Nominatim reverse-geocoding URL (jsonv2, address details on). */
@@ -260,14 +294,14 @@ export function buildReverseGeocodeUrl(
   lat: number,
   options: { email?: string; zoom?: number } = {},
 ): string {
-  const url = new URL(endpoint);
-  url.searchParams.set("lat", String(lat));
-  url.searchParams.set("lon", String(lon));
-  url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("addressdetails", "1");
-  if (options.zoom !== undefined) url.searchParams.set("zoom", String(options.zoom));
-  if (options.email) url.searchParams.set("email", options.email);
-  return url.toString();
+  return buildRelativeOrAbsoluteUrl(endpoint, (url) => {
+    url.searchParams.set("lat", String(lat));
+    url.searchParams.set("lon", String(lon));
+    url.searchParams.set("format", "jsonv2");
+    url.searchParams.set("addressdetails", "1");
+    if (options.zoom !== undefined) url.searchParams.set("zoom", String(options.zoom));
+    if (options.email) url.searchParams.set("email", options.email);
+  });
 }
 
 /** Map one Nominatim forward result onto a normalized match, or null. */
@@ -838,6 +872,293 @@ const cartociudadProvider: GeocodingProvider = {
   },
 };
 
+// --- CoRE Stack / Custom Gazetteer (`/api/v2/search/`) --------------------
+
+export const CORESTACK_DEFAULT_SEARCH_PATH = "/api/v2/search/";
+
+/**
+ * Normalize a CoRE Stack base URL or endpoint into a `/api/v2/search/` URL.
+ * Accepts both root-relative paths (`/api/v2/search/`) and full origins
+ * (`https://geoserver.core-stack.org` -> `https://geoserver.core-stack.org/api/v2/search/`).
+ */
+export function normalizeCoreStackSearchUrl(baseUrlOrEndpoint?: string | null): string {
+  const trimmed = baseUrlOrEndpoint?.trim();
+  if (!trimmed) return CORESTACK_DEFAULT_SEARCH_PATH;
+  if (/\/api\/v2\/search\/?$/i.test(trimmed)) {
+    return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+  }
+  if (/\/api\/v2\/search\?/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed.replace(/\/+$/, "")}/api/v2/search/`;
+}
+
+function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
+  const trimmed = endpoint.trim();
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    const url = new URL(trimmed, "http://geolibre.local");
+    mutate(url);
+    return `${url.pathname}${url.search}${url.hash}`;
+  }
+  const url = new URL(trimmed);
+  mutate(url);
+  return url.toString();
+}
+
+function parseBboxArray(value: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 4) return undefined;
+  const nums = value.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return undefined;
+  const [west, south, east, north] = nums;
+  if (
+    Math.abs(south) > 90 ||
+    Math.abs(north) > 90 ||
+    Math.abs(west) > 180 ||
+    Math.abs(east) > 180
+  ) {
+    return undefined;
+  }
+  return [west, south, east, north];
+}
+
+function extractRingBbox(coords: unknown): [number, number, number, number] | undefined {
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  const walk = (node: unknown) => {
+    if (!Array.isArray(node)) return;
+    if (
+      node.length >= 2 &&
+      typeof node[0] === "number" &&
+      typeof node[1] === "number" &&
+      Number.isFinite(node[0]) &&
+      Number.isFinite(node[1])
+    ) {
+      minLon = Math.min(minLon, node[0]);
+      maxLon = Math.max(maxLon, node[0]);
+      minLat = Math.min(minLat, node[1]);
+      maxLat = Math.max(maxLat, node[1]);
+      return;
+    }
+    for (const child of node) walk(child);
+  };
+  walk(coords);
+  if (!Number.isFinite(minLon) || !Number.isFinite(minLat)) return undefined;
+  return [minLon, minLat, maxLon, maxLat];
+}
+
+function parseCoreStackItem(raw: unknown, trace?: unknown): GeocodeMatch | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const props =
+    record.properties && typeof record.properties === "object"
+      ? (record.properties as Record<string, unknown>)
+      : record;
+
+  const bbox =
+    parseBboxArray(record.bbox) ??
+    parseBboxArray(props.bbox) ??
+    (record.geometry && typeof record.geometry === "object"
+      ? extractRingBbox((record.geometry as { coordinates?: unknown }).coordinates)
+      : undefined);
+
+  const center = Array.isArray(record.center)
+    ? record.center
+    : Array.isArray(props.center)
+    ? props.center
+    : undefined;
+  const geomCoords = pointCoords(record);
+
+  const rawLat =
+    record.lat ??
+    record.latitude ??
+    props.lat ??
+    props.latitude ??
+    (center && center.length >= 2 ? center[1] : undefined) ??
+    (geomCoords ? geomCoords[1] : undefined) ??
+    (bbox ? (bbox[1] + bbox[3]) / 2 : undefined);
+  const rawLon =
+    record.lon ??
+    record.lng ??
+    record.longitude ??
+    props.lon ??
+    props.lng ??
+    props.longitude ??
+    (center && center.length >= 2 ? center[0] : undefined) ??
+    (geomCoords ? geomCoords[0] : undefined) ??
+    (bbox ? (bbox[0] + bbox[2]) / 2 : undefined);
+
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return null;
+  }
+
+  const displayName =
+    readString(record, "displayName") ??
+    readString(record, "display_name") ??
+    readString(props, "displayName") ??
+    readString(props, "display_name") ??
+    readString(props, "label") ??
+    readString(props, "name") ??
+    "";
+
+  const meta = record.matchMeta ?? props.matchMeta ?? props.match_meta;
+  const matchMeta =
+    meta && typeof meta === "object" ? (meta as Record<string, unknown>) : undefined;
+  const hierarchy = record.hierarchy ?? props.hierarchy;
+  const parseTrace = record.parseTrace ?? props.parseTrace ?? props.parse_trace ?? trace;
+  const score = coerceScore(
+    (record.score ??
+      props.score ??
+      matchMeta?.score ??
+      record.relevance ??
+      props.relevance ??
+      props.importance) as number | string | undefined,
+  );
+
+  const entityType =
+    readString(record, "entityType") ??
+    readString(record, "entity_type") ??
+    readString(props, "entityType") ??
+    readString(props, "entity_type");
+  const entityId =
+    readString(record, "entityId") ??
+    readString(record, "entity_id") ??
+    readString(props, "entityId") ??
+    readString(props, "entity_id") ??
+    readString(record, "id") ??
+    readString(props, "id");
+
+  const rawCodes =
+    (record.locationCodes && typeof record.locationCodes === "object"
+      ? (record.locationCodes as GeocodeLocationCodes)
+      : undefined) ??
+    (record.location_codes && typeof record.location_codes === "object"
+      ? (record.location_codes as GeocodeLocationCodes)
+      : undefined) ??
+    (props.locationCodes && typeof props.locationCodes === "object"
+      ? (props.locationCodes as GeocodeLocationCodes)
+      : undefined) ??
+    (props.location_codes && typeof props.location_codes === "object"
+      ? (props.location_codes as GeocodeLocationCodes)
+      : undefined);
+
+  const topOlc = readString(record, "olc") ?? readString(props, "olc");
+  const topDigipin = readString(record, "digipin") ?? readString(props, "digipin");
+  const olc = topOlc ?? rawCodes?.olc;
+  const digipin = topDigipin ?? rawCodes?.digipin;
+  const coreStackCode =
+    readString(record, "coreStackCode") ??
+    readString(props, "coreStackCode") ??
+    readString(props, "core_stack_code") ??
+    readString(rawCodes, "coreStackCode");
+  const locationCodes = {
+    ...rawCodes,
+    ...(olc && { olc }),
+    ...(digipin && { digipin }),
+    ...(coreStackCode && { coreStackCode }),
+  };
+  const geometry = record.geometry as import("geojson").Geometry | undefined;
+  const rawInView = matchMeta?.in_view ?? matchMeta?.inView ?? record.in_view ?? record.inView;
+  const inView = typeof rawInView === "boolean" ? rawInView : undefined;
+  return {
+    lat,
+    lon,
+    displayName,
+    score,
+    ...(geometry?.type === "Polygon" && { polygon: geometry }),
+    ...(olc && { olc }),
+    ...(digipin && { digipin }),
+    ...(coreStackCode && { coreStackCode }),
+    ...(hierarchy != null && { hierarchy }),
+    ...(matchMeta && { matchMeta }),
+    ...(inView !== undefined && { inView }),
+    ...(parseTrace != null && { parseTrace }),
+    ...(bbox ? { bbox } : {}),
+    ...(entityType ? { entityType } : {}),
+    ...(entityId ? { entityId } : {}),
+    ...(Object.keys(locationCodes).length ? { locationCodes } : {}),
+  };
+}
+
+const corestackProvider: GeocodingProvider = {
+  id: "corestack",
+  label: "CoRE Stack Gazetteer",
+  forward: true,
+  reverse: false,
+  requiresApiKey: false,
+  acceptsApiKey: true,
+  defaultForwardEndpoint: CORESTACK_DEFAULT_SEARCH_PATH,
+  defaultReverseEndpoint: "",
+  buildForwardUrl: (config, query, options) => {
+    const rawEndpoint = config.forwardEndpoint?.trim();
+    const endpoint = rawEndpoint
+      ? /^https?:\/\/[^/]+\/?$/i.test(rawEndpoint)
+        ? normalizeCoreStackSearchUrl(rawEndpoint)
+        : rawEndpoint
+      : normalizeCoreStackSearchUrl(config.baseUrl);
+    return buildRelativeOrAbsoluteUrl(endpoint, (url) => {
+      url.searchParams.set("q", query);
+      if (options.limit) url.searchParams.set("limit", String(options.limit));
+      if (
+        options.searchScope !== "india" &&
+        typeof options.biasLat === "number" &&
+        Number.isFinite(options.biasLat) &&
+        typeof options.biasLon === "number" &&
+        Number.isFinite(options.biasLon)
+      ) {
+        url.searchParams.set("bias_lat", String(options.biasLat));
+        url.searchParams.set("bias_lon", String(options.biasLon));
+      }
+      if (
+        options.searchScope !== "india" &&
+        typeof options.zoom === "number" &&
+        Number.isFinite(options.zoom)
+      ) {
+        url.searchParams.set("zoom", String(Math.round(options.zoom * 100) / 100));
+      }
+      if (
+        options.searchScope !== "india" &&
+        Array.isArray(options.viewBbox) &&
+        options.viewBbox.length === 4 &&
+        options.viewBbox.every((v) => typeof v === "number" && Number.isFinite(v)) &&
+        options.viewBbox[0] <= options.viewBbox[2] &&
+        options.viewBbox[1] <= options.viewBbox[3]
+      ) {
+        url.searchParams.set(
+          "view_bbox",
+          options.viewBbox.map((v) => Number(v).toFixed(4)).join(","),
+        );
+      }
+      if (options.searchScope && options.searchScope !== "auto") {
+        url.searchParams.set("search_scope", options.searchScope);
+      }
+      if (options.softScope) {
+        url.searchParams.set("soft_scope", "true");
+      }
+    });
+  },
+  parseForward: (data) => {
+    if (!data || typeof data !== "object") return [];
+    const obj = data as Record<string, unknown>;
+    const container =
+      obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : obj;
+    const items =
+      [container, container.results, container.items, container.hits, container.features].find(
+        Array.isArray,
+      ) ?? [];
+    const trace =
+      container.parseTrace ?? container.parse_trace ?? obj.parseTrace ?? obj.parse_trace;
+    return items
+      .map((item) => parseCoreStackItem(item, trace))
+      .filter((m): m is GeocodeMatch => m !== null);
+  },
+  buildReverseUrl: () => "",
+  parseReverse: () => null,
+};
+
 /** All selectable geocoding providers, Nominatim first (the default). */
 export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
   nominatimProvider,
@@ -846,6 +1167,21 @@ export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
   mapboxProvider,
   googleProvider,
   cartociudadProvider,
+  corestackProvider,
+  {
+    id: "none",
+    label: "None (offline)",
+    forward: false,
+    reverse: false,
+    requiresApiKey: false,
+    acceptsApiKey: false,
+    defaultForwardEndpoint: "",
+    defaultReverseEndpoint: "",
+    buildForwardUrl: () => "",
+    buildReverseUrl: () => "",
+    parseForward: () => [],
+    parseReverse: () => null,
+  },
 ];
 
 const PROVIDERS_BY_ID = new Map<GeocodingProviderId, GeocodingProvider>(
@@ -875,9 +1211,17 @@ export function getGeocodingProvider(id: string | undefined | null): GeocodingPr
 export function getGeocoderConfig(): GeocoderConfig {
   const env = getRuntimeEnvironment();
   const provider = getGeocodingProvider(env.VITE_GEOCODER_PROVIDER);
+  const baseUrl = env.VITE_GEOCODER_BASE_URL?.trim() || undefined;
+  const forwardEndpoint =
+    env.VITE_GEOCODER_ENDPOINT?.trim() ||
+    (provider.id === "corestack" && baseUrl
+      ? normalizeCoreStackSearchUrl(baseUrl)
+      : provider.defaultForwardEndpoint);
   return {
     providerId: provider.id,
-    forwardEndpoint: env.VITE_GEOCODER_ENDPOINT?.trim() || provider.defaultForwardEndpoint,
+    ...(env.VITE_GEOCODER_LOCAL_ONLY === "1" && { localOnly: true }),
+    ...(baseUrl ? { baseUrl } : {}),
+    forwardEndpoint,
     reverseEndpoint: env.VITE_GEOCODER_REVERSE_ENDPOINT?.trim() || provider.defaultReverseEndpoint,
     email: env.VITE_GEOCODER_EMAIL?.trim() || undefined,
     apiKey: env.VITE_GEOCODER_API_KEY?.trim() || undefined,
@@ -885,10 +1229,24 @@ export function getGeocoderConfig(): GeocoderConfig {
 }
 
 /** Inputs to {@link resolveGeocoderConfig}, mirroring the project preference. */
+export function inheritsGeocoderDefaults(prefs: GeocodingPreferenceInput): boolean {
+  return (
+    (!prefs.providerId || prefs.providerId === "nominatim") &&
+    prefs.useRuntimeDefaults !== false &&
+    !prefs.forwardEndpoint &&
+    !prefs.reverseEndpoint &&
+    !prefs.apiKeys?.nominatim
+  );
+}
+
 export interface GeocodingPreferenceInput {
+  useRuntimeDefaults?: boolean;
+  localOnly?: boolean;
   providerId?: string;
   /** Per-provider API keys keyed by provider id. */
   apiKeys?: Record<string, string>;
+  /** Optional base URL (used e.g. by `"corestack"` to resolve `/api/v2/search/`). */
+  baseUrl?: string;
   /** Optional custom forward endpoint (else the provider default). */
   forwardEndpoint?: string;
   /** Optional custom reverse endpoint (else the provider default). */
@@ -903,11 +1261,19 @@ export interface GeocodingPreferenceInput {
  */
 export function resolveGeocoderConfig(input: GeocodingPreferenceInput): GeocoderConfig {
   const provider = getGeocodingProvider(input.providerId);
+  const baseUrl = input.baseUrl?.trim() || undefined;
+  const forwardEndpoint =
+    input.forwardEndpoint?.trim() ||
+    (provider.id === "corestack" && baseUrl
+      ? normalizeCoreStackSearchUrl(baseUrl)
+      : provider.defaultForwardEndpoint);
   return {
     providerId: provider.id,
-    forwardEndpoint: input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint,
+    ...(baseUrl ? { baseUrl } : {}),
+    forwardEndpoint,
     reverseEndpoint: input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint,
     email: input.email?.trim() || undefined,
+    ...(input.localOnly ? { localOnly: true } : {}),
     apiKey: input.apiKeys?.[provider.id]?.trim() || undefined,
   };
 }
@@ -938,7 +1304,9 @@ function isCartociudadHost(hostname: string | null): boolean {
  * without capping its row count.
  */
 export function shouldThrottle(endpoint: string): boolean {
-  const hostname = geocoderHostname(endpoint);
+  const trimmed = endpoint.trim();
+  if (trimmed.startsWith("/")) return false;
+  const hostname = geocoderHostname(trimmed);
   return hostname === null || hostname === NOMINATIM_PUBLIC_HOST;
 }
 
@@ -1102,17 +1470,41 @@ function wrapLongitude(lon: number): number | null {
  */
 export async function geocodeForward(
   query: string,
-  options: { signal?: AbortSignal; config?: GeocoderConfig; limit?: number } = {},
+  options: {
+    signal?: AbortSignal;
+    config?: GeocoderConfig;
+    limit?: number;
+    biasLat?: number;
+    biasLon?: number;
+    zoom?: number;
+    viewBbox?: [number, number, number, number];
+    searchScope?: "auto" | "view" | "nearby" | "india";
+    softScope?: boolean;
+  } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
   const provider = getGeocodingProvider(config.providerId);
+  const local = localOnlyEnabled(config.localOnly);
+  if (!provider.forward || (local && !isLocalUrl(config.forwardEndpoint))) return [];
   const url = provider.buildForwardUrl(config, query, {
     email: config.email,
     limit: options.limit,
+    biasLat: options.biasLat,
+    biasLon: options.biasLon,
+    zoom: options.zoom,
+    viewBbox: options.viewBbox,
+    searchScope: options.searchScope,
+    softScope: options.softScope,
   });
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (provider.id === "corestack" && config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+  if (local && !isLocalUrl(url)) return [];
   const response = await geocodeFetch()(url, {
+    ...(local && { redirect: "error" as const }),
     signal: options.signal,
-    headers: { Accept: "application/json" },
+    headers,
   });
   if (!response.ok) {
     throw new Error(`Geocoder returned HTTP ${response.status}`);
@@ -1136,11 +1528,18 @@ export async function geocodeReverse(
   }
   const config = options.config ?? getGeocoderConfig();
   const provider = getGeocodingProvider(config.providerId);
+  if (!provider.reverse || !config.reverseEndpoint?.trim()) {
+    return null;
+  }
+  const local = localOnlyEnabled(config.localOnly);
+  if (!provider.reverse || (local && !isLocalUrl(config.reverseEndpoint))) return null;
   const url = provider.buildReverseUrl(config, wrappedLon, lat, {
     email: config.email,
     zoom: options.zoom,
   });
+  if (local && !isLocalUrl(url)) return null;
   const response = await geocodeFetch()(url, {
+    ...(local && { redirect: "error" as const }),
     signal: options.signal,
     headers: { Accept: "application/json" },
   });

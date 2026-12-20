@@ -259,7 +259,16 @@ describe("provider registry", () => {
 
   it("includes the proposed alternatives", () => {
     const ids = GEOCODING_PROVIDERS.map((p) => p.id).sort();
-    assert.deepEqual(ids, ["arcgis", "cartociudad", "google", "mapbox", "nominatim", "pelias"]);
+    assert.deepEqual(ids, [
+      "arcgis",
+      "cartociudad",
+      "corestack",
+      "google",
+      "mapbox",
+      "nominatim",
+      "none",
+      "pelias",
+    ]);
   });
 
   it("normalizes unknown provider ids to Nominatim", () => {
@@ -803,4 +812,144 @@ describe("CartoCiudad provider", () => {
     assert.equal(await geocodeReverse(-3.7, -95), null);
     assert.equal(await geocodeReverse(-3.7, 95), null);
   });
+});
+
+describe("Phase 2 gazetteer and offline policy", () => {
+  it("unwraps the v2 envelope and keeps ranking, codes, hierarchy and parse trace", () => {
+    const matchMeta = { score: "0.87", method: "alias" };
+    const hierarchy = { district: "Dumka" };
+    const [m] = getGeocodingProvider("corestack").parseForward({
+      status: "ok",
+      data: {
+        parseTrace: ["district"],
+        results: [
+          {
+            lat: 24.28,
+            lon: 87.25,
+            entityType: "village",
+            digipin: "39J49LL8T4",
+            locationCodes: { olc: "7JWV439J+26" },
+            coreStackCode: "CS-V:1",
+            hierarchy,
+            matchMeta,
+          },
+        ],
+      },
+    });
+    assert.equal(m.entityType, "village");
+    assert.equal(m.locationCodes?.digipin, "39J49LL8T4");
+    assert.equal(m.olc, "7JWV439J+26");
+    assert.equal(m.coreStackCode, "CS-V:1");
+    assert.deepEqual(m.hierarchy, hierarchy);
+    assert.deepEqual(m.matchMeta, matchMeta);
+    assert.equal(m.score, 0.87);
+    assert.deepEqual(m.parseTrace, ["district"]);
+  });
+
+  it("serializes zoom, view_bbox, search_scope, and soft_scope on corestack forward URLs and parses inView", () => {
+    const provider = getGeocodingProvider("corestack");
+    const cfg = resolveGeocoderConfig({
+      providerId: "corestack",
+      baseUrl: "http://127.0.0.1:8000",
+    });
+    const url = provider.buildForwardUrl(cfg, "schools", {
+      limit: 6,
+      biasLat: 24.28,
+      biasLon: 87.25,
+      zoom: 13.5,
+      viewBbox: [87.1, 24.18, 87.4, 24.38],
+      searchScope: "nearby",
+      softScope: true,
+    });
+    assert.match(url, /zoom=13\.5/);
+    assert.match(url, /view_bbox=87\.1000%2C24\.1800%2C87\.4000%2C24\.3800/);
+    assert.match(url, /search_scope=nearby/);
+    assert.match(url, /soft_scope=true/);
+
+    const parsed = provider.parseForward({
+      status: "success",
+      data: {
+        results: [
+          {
+            entity_type: "facility",
+            entity_id: "F1",
+            display_name: "Primary School",
+            lat: 24.28,
+            lon: 87.25,
+            match_meta: { score: 95, in_view: true },
+          },
+        ],
+      },
+    });
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].inView, true);
+  });
+  it("never fetches for none or external local-only endpoints, including redirects and deceptive hosts", async () => {
+    const urls: string[] = [];
+    setGeocodingFetch(async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.redirect, "error");
+      return Response.json([]);
+    });
+    try {
+      for (const config of [
+        resolveGeocoderConfig({ providerId: "none" }),
+        resolveGeocoderConfig({ localOnly: true }),
+        ...[
+          "//example.org/search",
+          "https://localhost.example.org",
+          "http://127.0.0.1@example.org",
+          "/\\example.org",
+        ].map((forwardEndpoint) =>
+          resolveGeocoderConfig({
+            providerId: "corestack",
+            localOnly: true,
+            forwardEndpoint,
+          }),
+        ),
+      ]) {
+        assert.deepEqual(await geocodeForward("Delhi", { config }), []);
+        assert.equal(await geocodeReverse(77, 28, { config }), null);
+      }
+      assert.equal(urls.length, 0);
+      for (const baseUrl of ["/local", "http://localhost:8000", "http://127.0.0.1:8080"]) {
+        await geocodeForward("Dumka", {
+          config: resolveGeocoderConfig({
+            providerId: "corestack",
+            baseUrl,
+            localOnly: true,
+          }),
+        });
+      }
+      assert.equal(urls.length, 3);
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+});
+
+it("the offline build flag takes precedence over a supplied remote config", async () => {
+  let count = 0;
+  const globals = globalThis as typeof globalThis & {
+    __NO_EXTERNAL_CDN__?: boolean;
+  };
+  const previous = globals.__NO_EXTERNAL_CDN__;
+  globals.__NO_EXTERNAL_CDN__ = true;
+  setGeocodingFetch(async () => {
+    count++;
+    return Response.json([]);
+  });
+  try {
+    const config = resolveGeocoderConfig({
+      providerId: "nominatim",
+      localOnly: false,
+    });
+    assert.deepEqual(await geocodeForward("Dumka", { config }), []);
+    assert.equal(await geocodeReverse(87, 24, { config }), null);
+    assert.equal(count, 0);
+  } finally {
+    if (previous === undefined) delete globals.__NO_EXTERNAL_CDN__;
+    else globals.__NO_EXTERNAL_CDN__ = previous;
+    setGeocodingFetch(null);
+  }
 });

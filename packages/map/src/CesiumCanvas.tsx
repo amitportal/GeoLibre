@@ -1,3 +1,4 @@
+import { useProjectTerrain } from "./use-project-terrain";
 import {
   applyGroupEffects,
   availableCesiumBasemap,
@@ -422,7 +423,10 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         // Awaited before the camera is seeded: ground height is what turns
         // MapLibre's zoom into a camera distance, so seeding first would place
         // the first frame against the ellipsoid.
-        if (useAppStore.getState().preferences.map.terrainEnabled)
+        if (
+          useAppStore.getState().preferences.map.terrainEnabled &&
+          !useAppStore.getState().preferences.map.terrainUrl
+        )
           await engine.enableWorldTerrain();
         // The unmount cleanup may have run during the terrain await (destroying
         // the viewer); re-check before touching it, mirroring the guard after the
@@ -490,7 +494,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         applyView(
           isPrimaryRef.current || state.mapLayout.syncView
             ? state.mapView
-            : (pane?.view ?? state.mapView),
+            : pane?.view ?? state.mapView,
         );
 
         // Draw the project basemap, then the store layers above it, before the
@@ -569,11 +573,13 @@ export const CesiumCanvas = memo(function CesiumCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, basemapImagery]);
 
+  useProjectTerrain(engineInstanceRef, ready);
   // Terrain selection uses the same saved preference as Controls → Terrain,
   // including globe panes that do not host a toolbar.
   useEffect(() => {
     const engine = engineInstanceRef.current;
     if (!ready || !engine) return;
+    if (useAppStore.getState().preferences.map.terrainUrl) return;
     const enabled = terrainEnabled;
     if (engine.isTerrainEnabled() !== enabled) engine.setTerrainEnabled(enabled);
   }, [ready, terrainEnabled, ionToken]);

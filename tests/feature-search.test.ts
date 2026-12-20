@@ -377,4 +377,33 @@ describe("searchLayerFeatures — caps", () => {
     );
     assert.equal(groups[1].truncated, false);
   });
+
+  it("prioritizes features inside viewBbox and filters strictly when restrictToView is enabled", () => {
+    const farFeat: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [77.2, 28.6] },
+      properties: { name: "Rampur" },
+    };
+    const nearFeat: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [87.25, 24.28] },
+      properties: { name: "Rampur" },
+    };
+    const villages = layer("villages", "Villages", [farFeat, nearFeat]);
+    const viewBbox: [number, number, number, number] = [87.1, 24.18, 87.4, 24.38];
+
+    const ranked = searchLayerFeatures([villages], "Rampur", { viewBbox });
+    assert.equal(ranked.length, 1);
+    assert.equal(ranked[0].matches[0].featureId, "1");
+    assert.equal(ranked[0].matches[0].inView, true);
+    assert.equal(ranked[0].matches[1].inView, false);
+
+    const clipped = searchLayerFeatures([villages], "Rampur", {
+      viewBbox,
+      restrictToView: true,
+    });
+    assert.equal(clipped.length, 1);
+    assert.equal(clipped[0].matches.length, 1);
+    assert.equal(clipped[0].matches[0].featureId, "1");
+  });
 });

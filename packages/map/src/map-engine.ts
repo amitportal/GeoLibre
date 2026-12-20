@@ -87,7 +87,7 @@ export interface MapEngine {
   /** Reset pitch to nadir, keeping the current bearing. */
   resetPitch(): void;
   /** Frame `bounds` (`[west, south, east, north]`) with the standard padding. */
-  fitBounds(bounds: [number, number, number, number]): void;
+  fitBounds(bounds: MapExtent, options?: { padding: number; maxZoom: number }): void;
   /** Frame a layer's extent. No-op for a layer whose extent is unknown. */
   fitLayer(layer: GeoLibreLayer): void;
   /** The projection the map is currently drawing in. */

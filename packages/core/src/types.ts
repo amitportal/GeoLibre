@@ -1630,6 +1630,8 @@ export interface MapPreferences {
   showPointerElevation: boolean;
   /** Whether the built-in 3D terrain control and terrain surface are enabled. */
   terrainEnabled: boolean;
+  terrainUrl?: string;
+  localOnly?: boolean;
   /** Mapbox-only style. New projects use Streets; absent follows the shared basemap. */
   mapboxStyleUrl?: string;
   /**
@@ -1674,9 +1676,13 @@ declare global {
  * endpoint overrides fall back to the provider's default endpoints.
  */
 export interface GeocodingPreferences {
+  localOnly?: boolean;
+  useRuntimeDefaults?: boolean;
   providerId: string;
   /** Per-provider API key / access token, keyed by provider id. */
   apiKeys: Record<string, string>;
+  /** Optional base URL for providers such as `"corestack"` (resolves to `/api/v2/search/`). */
+  baseUrl?: string;
   /** Optional custom forward endpoint (else the provider default). */
   forwardEndpoint?: string;
   /** Optional custom reverse endpoint (else the provider default). */
@@ -2394,7 +2400,12 @@ export interface ProjectInteraction {
 
 export type CommentAnchor =
   | { type: "point"; lngLat: [number, number] }
-  | { type: "feature"; layerId: string; featureId: string | number; lngLat?: [number, number] };
+  | {
+      type: "feature";
+      layerId: string;
+      featureId: string | number;
+      lngLat?: [number, number];
+    };
 
 export interface CommentAuthor {
   name: string;

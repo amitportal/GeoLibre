@@ -115,9 +115,12 @@ export {
   GEOCODE_PROVIDER_KEY,
   GEOCODE_STATUS_KEY,
   DEFAULT_GEOCODING_PROVIDER_ID,
+  CORESTACK_DEFAULT_SEARCH_PATH,
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
+  inheritsGeocoderDefaults,
   resolveGeocoderConfig,
+  normalizeCoreStackSearchUrl,
   getGeocodingProvider,
   normalizeGeocodingProviderId,
   shouldThrottle,
@@ -139,13 +142,18 @@ export {
   type GeocodingProvider,
   type GeocodingProviderId,
   type GeocodingPreferenceInput,
+  type GeocodeLocationCodes,
   type GeocodeMatch,
+  type GeocodeResult,
   type GeocodeStatus,
   type NominatimForwardResult,
   type NominatimReverseResult,
   type GeocodeRequest,
   type ReverseGeocodeDisplay,
 } from "./geocoding";
+export * from "./local-only";
+export * from "./location-codes";
+export * from "./fuzzy-match";
 export {
   getArcgisApiKey,
   getBuildEnvironment,
@@ -221,3 +229,6 @@ export {
   type CesiumKmlLayerOptions,
 } from "./cesium-kml";
 export { localFileName, uniqueImportedLayerName } from "./file-name";
+
+export * from "./indic-input";
+export * from "./coordinate-input";

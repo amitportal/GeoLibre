@@ -482,6 +482,9 @@ function normalizeGeocodingPreferences(
   return {
     providerId,
     apiKeys,
+    localOnly: geocoding.localOnly,
+    useRuntimeDefaults: geocoding.useRuntimeDefaults,
+    baseUrl: geocoding.baseUrl?.trim() || undefined,
     forwardEndpoint: geocoding.forwardEndpoint?.trim() || undefined,
     reverseEndpoint: geocoding.reverseEndpoint?.trim() || undefined,
     email: geocoding.email?.trim() || undefined,
@@ -631,7 +634,7 @@ export function SettingsDialog({
   const effectiveSection: SettingsSection = isSectionVisible(section)
     ? section
     : // "interface" has no gate, so it is always a valid, visible fallback.
-      (SECTION_ITEMS.find((item) => isSectionVisible(item.id))?.id ?? "interface");
+      SECTION_ITEMS.find((item) => isSectionVisible(item.id))?.id ?? "interface";
   const [draftPreferences, setDraftPreferences] = useState<DraftPreferences>(() =>
     clonePreferences(preferences),
   );
@@ -2684,6 +2687,9 @@ export function SettingsDialog({
                             onChange={(event) =>
                               updateGeocoding({
                                 providerId: event.target.value,
+                                useRuntimeDefaults: false,
+                                forwardEndpoint: undefined,
+                                reverseEndpoint: undefined,
                               })
                             }
                           >
@@ -2744,6 +2750,19 @@ export function SettingsDialog({
                           </div>
                         ) : null}
 
+                        {provider.id === "corestack" && (
+                          <div className="space-y-1.5">
+                            <Label className="text-xs" htmlFor="geocoding-base">
+                              Base URL
+                            </Label>
+                            <Input
+                              id="geocoding-base"
+                              placeholder="http://localhost:8000"
+                              value={draftPreferences.geocoding.baseUrl ?? ""}
+                              onChange={(event) => updateGeocoding({ baseUrl: event.target.value })}
+                            />
+                          </div>
+                        )}
                         <div className="space-y-1.5">
                           <Label className="text-xs" htmlFor="geocoding-forward">
                             {t("settings.geocoding.forwardEndpoint")}

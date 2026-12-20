@@ -1,3 +1,4 @@
+import { localOnlyEnabled, terrainSourceUrl } from "@geolibre/core";
 import { showGlSearchResult } from "./gl-search-result";
 import {
   BLANK_BASEMAP,
@@ -313,7 +314,7 @@ function createRegionalMapStyle(basemap: RegionalBasemap): maplibregl.StyleSpeci
       // Credit the provider once; repeating it on the overlay would print the
       // same attribution twice in the map's attribution control.
       ...(withAttribution ? { attribution: basemap.attribution } : {}),
-    }) satisfies maplibregl.RasterSourceSpecification;
+    } satisfies maplibregl.RasterSourceSpecification);
 
   return {
     version: 8,
@@ -556,7 +557,10 @@ export class MapController implements MapEngine {
       // If the Terrain control was switched on before the style finished
       // loading, the DEM source didn't exist yet and auto-enable was deferred;
       // now that the source is in, turn terrain on so the toggle isn't dropped.
-      if (this.terrainEnablePending) this.autoEnableTerrain();
+      if (this.terrainEnablePending) {
+        if (this.terrainControl) this.autoEnableTerrain();
+        else if (this.cogDemRegistration) this.terrainEnablePending = !this.setTerrainEnabled(true);
+      }
       this.applyBasemapVisibility();
       this.applyBasemapOpacity();
       this.setBlankBackgroundColor(this.blankBackgroundColor);
@@ -1607,7 +1611,10 @@ export class MapController implements MapEngine {
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
-  fitBounds(bounds: [number, number, number, number]): void {
+  fitBounds(
+    bounds: [number, number, number, number],
+    options?: { padding: number; maxZoom: number },
+  ): void {
     if (!this.map) return;
     if (bounds.some((value) => !Number.isFinite(value))) return;
     // A degenerate point-sized box cannot be fit; fly to the point instead.
@@ -1623,14 +1630,15 @@ export class MapController implements MapEngine {
     // contains it, and MapLibre's globe fit answers one of those by zooming *in*,
     // leaving the data behind the horizon. Cap those at the flat-map zoom so they
     // settle on a whole-globe view instead; narrower fits are untouched.
-    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), FIT_BOUNDS_PADDING);
+    const padding = options?.padding ?? FIT_BOUNDS_PADDING;
+    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), padding, options?.maxZoom);
     this.map.fitBounds(
       [
         [bounds[0], bounds[1]],
         [bounds[2], bounds[3]],
       ],
       {
-        padding: FIT_BOUNDS_PADDING,
+        padding,
         duration: 800,
         ...(maxZoom === null ? {} : { maxZoom }),
       },
@@ -2128,6 +2136,7 @@ export class MapController implements MapEngine {
   }
 
   private addTerrainSource(): boolean {
+    if (this.terrainLocalOnly() && !this.cogDemRegistration) return false;
     if (!this.map || !this.isStyleReady()) {
       return false;
     }
@@ -2582,7 +2591,14 @@ export class MapController implements MapEngine {
    * happens, and quietly loading an earlier pick behind a visible error would
    * be the greater surprise. Concurrent callers can tell the two apart.
    */
+  private terrainLocalOnly(): boolean {
+    const { map, geocoding } = useAppStore.getState().preferences;
+    return localOnlyEnabled(map.localOnly || geocoding.localOnly);
+  }
+
   async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
+    if (typeof source === "string" && source.trim())
+      source = terrainSourceUrl(source, this.terrainLocalOnly());
     const normalizedSource = typeof source === "string" ? source.trim() || null : source;
     const generation = ++this.cogDemGeneration;
     let registration: CogDemSourceRegistration | null = null;
@@ -2643,7 +2659,10 @@ export class MapController implements MapEngine {
   setTerrainEnabled(enabled: boolean): boolean {
     if (!this.map) return false;
     if (enabled) {
-      if (!this.addTerrainSource()) return false;
+      if (!this.addTerrainSource()) {
+        if (this.cogDemRegistration) this.terrainEnablePending = true;
+        return false;
+      }
       if (this.terrainControl) {
         this.terrainControl.setEnabled(true);
       } else if (!this.isTerrainEnabled()) {
@@ -2655,6 +2674,7 @@ export class MapController implements MapEngine {
       }
       return this.isTerrainEnabled();
     }
+    this.terrainEnablePending = false;
     if (this.isTerrainEnabled()) {
       if (this.terrainControl) {
         this.terrainControl.setEnabled(false);

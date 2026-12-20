@@ -140,6 +140,7 @@ import {
   type VectorExportFormat,
 } from "../../lib/vector-export";
 import { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "../../lib/panel-resize";
+import { matchesAttributeQuickFilter } from "../../lib/attribute-filter";
 import { openExternalLink } from "../../lib/open-external";
 
 type SortDirection = "asc" | "desc";
@@ -656,13 +657,10 @@ export function AttributeTable({ mapControllerRef }: AttributeTableProps) {
   const selectedIdSet = useMemo(() => new Set(selectedFeatureIds), [selectedFeatureIds]);
 
   const filtered = useMemo(() => {
-    const filterLower = attributeFilter.toLowerCase();
     return attributeRows.filter(({ properties, featureId }) => {
       // "Show Selected Features" restricts the table to the current selection.
       if (featureView === "selected" && !selectedIdSet.has(featureId)) return false;
-      if (!filterLower) return true;
-      const props = JSON.stringify(properties).toLowerCase();
-      return featureId.includes(filterLower) || props.includes(filterLower);
+      return matchesAttributeQuickFilter(featureId, properties, attributeFilter);
     });
   }, [attributeFilter, attributeRows, featureView, selectedIdSet]);
   // String-oriented sources can encode measurements as text. Adapt only the

@@ -1,4 +1,9 @@
-import { normalizeGeocodingProviderId, useAppStore } from "@geolibre/core";
+import {
+  inheritsGeocoderDefaults,
+  getBuildEnvironment,
+  normalizeGeocodingProviderId,
+  useAppStore,
+} from "@geolibre/core";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -12,6 +17,7 @@ import { useDesktopSettingsStore } from "./useDesktopSettings";
 
 export function useRuntimeEnvironmentVariables() {
   const environmentVariables = useAppStore((s) => s.preferences.environmentVariables);
+  const mapLocalOnly = useAppStore((s) => s.preferences.map.localOnly);
   const geocoding = useAppStore((s) => s.preferences.geocoding);
   // Device-local Cesium Ion token (Settings → Environment). Projected below so
   // getCesiumIonToken() picks it up as a runtime override without a rebuild.
@@ -50,12 +56,17 @@ export function useRuntimeEnvironmentVariables() {
     // so the reverse-geocode plugin (which reads runtime env, not the store)
     // honors the selected provider. Explicit user-defined env vars below win,
     // preserving the documented endpoint override escape hatch.
-    const providerId = normalizeGeocodingProviderId(geocoding.providerId);
+    const providerId = normalizeGeocodingProviderId(
+      inheritsGeocoderDefaults(geocoding)
+        ? getBuildEnvironment().VITE_GEOCODER_PROVIDER
+        : geocoding.providerId,
+    );
     const geocoderEnv: Record<string, string> = {
       VITE_GEOCODER_PROVIDER: providerId,
     };
     const apiKey = geocoding.apiKeys?.[providerId]?.trim();
     if (apiKey) geocoderEnv.VITE_GEOCODER_API_KEY = apiKey;
+    if (geocoding.baseUrl?.trim()) geocoderEnv.VITE_GEOCODER_BASE_URL = geocoding.baseUrl.trim();
     if (geocoding.forwardEndpoint?.trim())
       geocoderEnv.VITE_GEOCODER_ENDPOINT = geocoding.forwardEndpoint.trim();
     if (geocoding.reverseEndpoint?.trim())
@@ -109,6 +120,8 @@ export function useRuntimeEnvironmentVariables() {
 
     // Always keep the global env in sync so plugins can read it when they
     // activate, even before the first change event.
+    if (geocoding.localOnly || mapLocalOnly) runtimeEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
+    if (geocoding.providerId === "none") runtimeEnv.VITE_GEOCODER_PROVIDER = "none";
     window.__GEOLIBRE_RUNTIME_ENV__ = runtimeEnv;
 
     // Skip the change event on the initial mount: plugins read the global
@@ -132,6 +145,7 @@ export function useRuntimeEnvironmentVariables() {
   }, [
     environmentVariables,
     geocoding,
+    mapLocalOnly,
     cesiumIonToken,
     mapboxAccessToken,
     arcgisApiKey,
